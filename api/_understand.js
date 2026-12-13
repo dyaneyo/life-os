@@ -10,7 +10,7 @@ const en = (vals) => ({ type: "string", enum: ["", ...vals] });
 const ACTION_FIELDS = {
   type: { type: "string", enum: ["set_balance", "update_debt", "add_debt_account", "record_payment", "plan_payment", "mark_payment_done", "set_installment", "add_income", "add_project", "update_project"] },
   summary: { type: "string" },
-  account: str, kind: en(["cash", "debt", "asset", "income_expected"]), amount: num, date: str,
+  account: str, kind: en(["cash", "debt", "asset", "income_expected"]), amount: num, currency: str, fx_rate: num, date: str,
   limit_lei: num, apr_percent: num, amount_due_lei: num, minimum_lei: num, due_day: int, due_date: str,
   payment_id: int, item: str, from_account: str, plan_id: str, installment_number: int, of_total: int,
   month: str, stream: en(["content_brand_ugc", "consultancy", "digital_products", "other"]),
@@ -36,7 +36,9 @@ Notes may mix English and Romanian (e.g. "limita creditului" = credit limit, "su
 Every field is a string. Put numbers as plain digits with a dot for decimals ("14281.65"). Use "" for every field that does not apply.
 
 Action types:
-- set_balance: a current balance of an account. account, kind (cash | debt | asset | income_expected), amount, date. For a credit card, the amount used is a debt balance.
+- set_balance: a current balance of an account. account, kind (cash | debt | asset | income_expected), amount, currency, date. For a credit card, the amount used is a debt balance. Investments are assets.
+  currency: the ISO code of the amount as stated ("RON" for lei/ron, "EUR", "USD", "GBP"...). Give amount in that currency; the dashboard converts it to lei. fx_rate only if the note states an exchange rate (lei per unit).
+  One account per currency: when an account holds several currencies, use "<name>" for lei and "<name> EUR", "<name> USD" for the others (e.g. "Revolut", "Revolut EUR").
 - update_debt: terms of an existing debt account. account plus any of limit_lei, apr_percent, amount_due_lei, minimum_lei, due_date (next due date), due_day (day of month it is usually due).
 - add_debt_account: a debt account not in the list yet, with the same fields as update_debt.
 - record_payment: money already paid or moved. item (short), amount, date, from_account, account (what it paid). If it matches an open planned payment, use mark_payment_done with payment_id instead.
@@ -48,7 +50,8 @@ Action types:
 
 Rules:
 - Use the existing account names exactly when the note refers to one ("ING Credit" -> "ING credit card"). Match loosely; ask only if two accounts fit equally.
-- Record what the note states. Do not compute new balances, interest or totals yourself.
+- Record what the note states. Do not compute new balances, interest or totals yourself, with one exception: when a card's limit and the amount still available on it are both given, the used balance is limit minus available; record that as set_balance (kind debt) and say "limit X − available Y" in the summary.
+- Extra facts with no field (investment return, deposits, rate of return) go into note on the related action, word for word.
 - Dates: "today" is given below. Write dates as YYYY-MM-DD. If the note gives no date for a balance, use today.
 - summary: one short plain line in English describing the change, with the numbers, e.g. "ING credit card: limit 35,000".
 - questions: only for real ambiguities that block a change. Keep them short. Empty list if none.
@@ -60,7 +63,7 @@ function context(s) {
   for (const b of s.balances) latest[b.account] = b;
   return JSON.stringify({
     today: s.today,
-    accounts: Object.values(latest).map((b) => ({ account: b.account, kind: b.kind, latest: b.amount_lei, date: b.date })),
+    accounts: Object.values(latest).map((b) => ({ account: b.account, kind: b.kind, currency: b.currency || "RON", latest: b.amount_original ?? b.amount_lei, date: b.date })),
     debts: s.debts.map((d) => ({ account: d.account, limit_lei: d.limit_lei, apr_percent: d.apr_percent, amount_due_lei: d.amount_due_lei, due_date: d.due_date, due_day: d.due_day, minimum_lei: d.minimum_lei })),
     open_payments: s.payments.filter((p) => !p.done).map((p) => ({ payment_id: p.id, date: p.target_date, item: p.item, amount: p.amount_lei })),
     installment_plans: (s.ing_installments || []).map((p) => ({ plan_id: p.plan_id, account: p.account || "ING credit card", merchant: p.origin, monthly: p.installment_lei, installment_number: p.installment_number, of_total: p.of_total, original: p.original_amount_lei })),

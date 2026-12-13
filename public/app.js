@@ -480,7 +480,7 @@ function renderBalances() {
   const accs = Object.values(latest).sort((a, b) => order[a.kind] - order[b.kind] || a.account.localeCompare(b.account));
   $("#balances").innerHTML = `<tr><th>Account</th><th>Kind</th><th class="num">Latest</th><th>Date</th><th class="num">Entries</th></tr>` +
     accs.map((b) => `<tr><td>${esc(b.account)}</td><td class="muted small">${kindLabel[b.kind] || b.kind}</td>
-      <td class="num">${b.amount_lei == null ? `<span class="missing">not entered</span>` : fmt(b.amount_lei, dec(b.amount_lei))}</td>
+      <td class="num">${b.amount_lei == null ? `<span class="missing">not entered</span>` : fmt(b.amount_lei, dec(b.amount_lei))}${b.currency && b.currency !== "RON" && b.amount_original != null ? `<div class="small muted" title="BNR rate ${b.fx_rate}">${fmt(b.amount_original, dec(b.amount_original))} ${esc(b.currency)}</div>` : ""}</td>
       <td class="muted small">${b.amount_lei == null ? "" : shortDate(b.date)}</td>
       <td class="num muted small">${S.balances.filter((x) => x.account === b.account && x.amount_lei != null).length}</td></tr>`).join("");
 }

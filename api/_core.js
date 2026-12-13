@@ -2,6 +2,7 @@
 const crypto = require("crypto");
 const postgres = require("postgres");
 const { understand } = require("./_understand");
+const { rateFor } = require("./_fx");
 
 const STREAMS = ["content_brand_ugc", "consultancy", "digital_products", "other"];
 const MODES = ["Push", "Maintain", "Idea", "Park"];
@@ -33,6 +34,10 @@ ALTER TABLE debts ADD COLUMN IF NOT EXISTS due_day INTEGER;
 CREATE TABLE IF NOT EXISTS imports (kind TEXT PRIMARY KEY, file_name TEXT, rows INTEGER, at TIMESTAMPTZ DEFAULT now());
 ALTER TABLE imports DROP CONSTRAINT IF EXISTS imports_pkey;
 CREATE UNIQUE INDEX IF NOT EXISTS imports_kind_file ON imports (kind, file_name);
+ALTER TABLE balances ADD COLUMN IF NOT EXISTS currency TEXT DEFAULT 'RON';
+ALTER TABLE balances ADD COLUMN IF NOT EXISTS amount_original DOUBLE PRECISION;
+ALTER TABLE balances ADD COLUMN IF NOT EXISTS fx_rate DOUBLE PRECISION;
+CREATE TABLE IF NOT EXISTS fx_rates (date TEXT, currency TEXT, rate DOUBLE PRECISION, PRIMARY KEY (date, currency));
 ALTER TABLE ing_installments ADD COLUMN IF NOT EXISTS account TEXT DEFAULT 'ING credit card';
 ALTER TABLE ing_installments ADD COLUMN IF NOT EXISTS note TEXT DEFAULT '';
 `;
@@ -186,7 +191,7 @@ async function importFile(tx, kind, rows, replace) {
 async function state(sql) {
   const [debts, balances, payments, inst, proj, income, targets, projects, imports] = await Promise.all([
     sql`SELECT * FROM debts ORDER BY id`,
-    sql`SELECT id, date, account, kind, amount_lei, note, source FROM balances ORDER BY date, id`,
+    sql`SELECT id, date, account, kind, amount_lei, note, source, currency, amount_original, fx_rate FROM balances ORDER BY date, id`,
     sql`SELECT * FROM payments ORDER BY target_date, id`,
     sql`SELECT * FROM ing_installments ORDER BY account, start_date`,
     sql`SELECT * FROM ing_projection ORDER BY statement_due`,
@@ -210,8 +215,13 @@ async function applyAction(tx, a, day) {
   switch (a.type) {
     case "set_balance": {
       const kind = KINDS.includes(a.kind) ? a.kind : "cash";
-      await tx`INSERT INTO balances (date, account, kind, amount_lei, note, source)
-        VALUES (${date}, ${need(str(a.account), "Account")}, ${kind}, ${need(num(a.amount), "Amount")}, ${str(a.note) || ""}, 'note')`;
+      const amount = need(num(a.amount), "Amount");
+      const cur = (str(a.currency) || "RON").toUpperCase().replace("LEI", "RON");
+      // Foreign money is converted at the rate in the note, else the BNR rate for that day.
+      const fx = cur === "RON" ? { rate: 1 } : num(a.fx_rate) ? { rate: num(a.fx_rate) } : await rateFor(tx, cur, date);
+      await tx`INSERT INTO balances (date, account, kind, amount_lei, note, source, currency, amount_original, fx_rate)
+        VALUES (${date}, ${need(str(a.account), "Account")}, ${kind}, ${Math.round(amount * fx.rate * 100) / 100}, ${str(a.note) || ""}, 'note',
+                ${cur}, ${amount}, ${fx.rate})`;
       break;
     }
     case "update_debt":
