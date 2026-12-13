@@ -1,0 +1,101 @@
+// Turn a free-text note ("ING credit: limit 35000, used 14281.65, paid 9143.89 today...") into proposed changes.
+// Nothing is saved here: the page shows the proposals and the user confirms.
+const Anthropic = require("@anthropic-ai/sdk");
+
+const num = { anyOf: [{ type: "number" }, { type: "null" }] };
+const int = { anyOf: [{ type: "integer" }, { type: "null" }] };
+const str = { anyOf: [{ type: "string" }, { type: "null" }] };
+const en = (vals) => ({ anyOf: [{ type: "string", enum: vals }, { type: "null" }] });
+
+const ACTION_FIELDS = {
+  type: { type: "string", enum: ["set_balance", "update_debt", "add_debt_account", "record_payment", "plan_payment", "mark_payment_done", "add_income", "add_project", "update_project"] },
+  summary: { type: "string" },
+  account: str, kind: en(["cash", "debt", "asset", "income_expected"]), amount: num, date: str,
+  limit_lei: num, apr_percent: num, amount_due_lei: num, minimum_lei: num, due_day: int, due_date: str,
+  payment_id: int, item: str, from_account: str,
+  month: str, stream: en(["content_brand_ugc", "consultancy", "digital_products", "other"]),
+  project_id: int, project: str, area: str, mode: en(["Push", "Maintain", "Idea", "Park"]), next_action: str, outcome_2027: str,
+  note: str,
+};
+const SCHEMA = {
+  type: "object",
+  properties: {
+    actions: {
+      type: "array",
+      items: { type: "object", properties: ACTION_FIELDS, required: Object.keys(ACTION_FIELDS), additionalProperties: false },
+    },
+    questions: { type: "array", items: { type: "string" } },
+  },
+  required: ["actions", "questions"],
+  additionalProperties: false,
+};
+
+const SYSTEM = `You turn short, messy notes from one person into changes for her personal finance and projects dashboard.
+Notes may mix English and Romanian (e.g. "limita creditului" = credit limit, "suma utilizata" = amount used, "sold" = balance, "rata" = installment, "scadenta" = due date, "plata minima" = minimum payment, "dobanda" = interest). Amounts are in lei unless stated.
+
+Action types (fill only the fields that apply; set every other field to null):
+- set_balance: a current balance of an account. account, kind (cash | debt | asset | income_expected), amount, date. For a credit card, the amount used is a debt balance.
+- update_debt: terms of an existing debt account. account plus any of limit_lei, apr_percent, amount_due_lei, minimum_lei, due_date (next due date), due_day (day of month it is usually due).
+- add_debt_account: a debt account not in the list yet, with the same fields as update_debt.
+- record_payment: money already paid or moved. item (short), amount, date, from_account, account (what it paid). If it matches an open planned payment, use mark_payment_done with payment_id instead.
+- plan_payment: a future payment. item, amount, date.
+- mark_payment_done: payment_id of an open planned payment that the note says was paid.
+- add_income: business income. month (YYYY-MM), stream, amount.
+- add_project / update_project: project (name), project_id for updates, area, mode, next_action, outcome_2027.
+
+Rules:
+- Use the existing account names exactly when the note refers to one ("ING Credit" -> "ING credit card"). Match loosely; ask only if two accounts fit equally.
+- Record what the note states. Do not compute new balances, interest or totals yourself.
+- Dates: "today" is given below. Write dates as YYYY-MM-DD. If the note gives no date for a balance, use today.
+- summary: one short plain line in English describing the change, with the numbers, e.g. "ING credit card: limit 35,000".
+- questions: only for real ambiguities that block a change. Keep them short. Empty list if none.
+- Never invent numbers that are not in the note.`;
+
+function context(s) {
+  const latest = {};
+  for (const b of s.balances) latest[b.account] = b;
+  return JSON.stringify({
+    today: s.today,
+    accounts: Object.values(latest).map((b) => ({ account: b.account, kind: b.kind, latest: b.amount_lei, date: b.date })),
+    debts: s.debts.map((d) => ({ account: d.account, limit_lei: d.limit_lei, apr_percent: d.apr_percent, amount_due_lei: d.amount_due_lei, due_date: d.due_date, due_day: d.due_day, minimum_lei: d.minimum_lei })),
+    open_payments: s.payments.filter((p) => !p.done).map((p) => ({ payment_id: p.id, date: p.target_date, item: p.item, amount: p.amount_lei })),
+    projects: s.projects.map((p) => ({ project_id: p.id, project: p.project, mode: p.mode })),
+  });
+}
+
+let client;
+async function understand(text, s) {
+  if (process.env.LIFEOS_FAKE_AI) return JSON.parse(process.env.LIFEOS_FAKE_AI); // local tests only
+  if (!process.env.ANTHROPIC_API_KEY) {
+    const e = new Error("Add ANTHROPIC_API_KEY in Vercel → Settings → Environment Variables, then redeploy.");
+    e.status = 503; throw e;
+  }
+  client ??= new Anthropic();
+  let response;
+  try {
+    response = await client.beta.messages.create({
+      model: "claude-opus-5-5",
+      max_tokens: 16000,
+      betas: ["server-side-fallback-2026-07-01"],
+      fallbacks: "default",
+      output_config: { effort: "low", format: { type: "json_schema", schema: SCHEMA } },
+      system: SYSTEM,
+      messages: [{ role: "user", content: `Dashboard data:\n${context(s)}\n\nNote:\n${text}` }],
+    });
+  } catch (err) {
+    console.error(err);
+    const e = new Error(
+      err instanceof Anthropic.AuthenticationError ? "The Anthropic API key was refused. Check ANTHROPIC_API_KEY in Vercel." :
+      err instanceof Anthropic.RateLimitError ? "Too many requests right now. Try again in a minute." :
+      err instanceof Anthropic.APIConnectionError ? "Could not reach Claude. Try again." :
+      "Claude could not read that note. Try again.");
+    e.status = 502; throw e;
+  }
+  if (response.stop_reason === "refusal") { const e = new Error("Claude declined to read that note."); e.status = 422; throw e; }
+  if (response.stop_reason === "max_tokens") { const e = new Error("That note is too long to read in one go. Split it in parts."); e.status = 422; throw e; }
+  const textBlock = response.content.find((b) => b.type === "text");
+  try { return JSON.parse(textBlock.text); }
+  catch { const e = new Error("Claude's answer could not be read. Try again."); e.status = 502; throw e; }
+}
+
+module.exports = { understand };

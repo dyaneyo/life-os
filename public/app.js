@@ -297,7 +297,7 @@ function renderDebts() {
   const latest = latestByAccount();
   const cell = (d, f, numeric = true, ph = "") =>
     `<input class="cell ${numeric ? "num" : ""}" data-t="debts" data-id="${d.id}" data-f="${f}" value="${d[f] ?? ""}" placeholder="${ph}" ${numeric ? 'inputmode="decimal"' : ""}>`;
-  $("#debts").innerHTML = `<tr><th>Account</th><th class="num">Used / balance</th><th class="num">Limit</th><th class="num">Rate %</th><th class="num">Due now</th><th>Due date</th><th class="num">Minimum</th></tr>` +
+  $("#debts").innerHTML = `<tr><th>Account</th><th class="num">Used / balance</th><th class="num">Limit</th><th class="num">Available</th><th class="num">Rate %</th><th class="num">Due now</th><th>Due date</th><th class="num">Minimum</th></tr>` +
     S.debts.map((d) => {
       const b = latest[d.account];
       const used = b?.amount_lei;
@@ -307,9 +307,10 @@ function renderDebts() {
         <td class="num">${used != null ? fmt(used, dec(used)) : `<span class="missing">not entered</span>`}
           ${b ? `<div class="small muted">${shortDate(b.date)}</div>` : ""}${pct != null ? `<div class="bar" title="${Math.round(pct)}% of limit"><i style="width:${pct}%"></i></div>` : ""}</td>
         <td class="num">${cell(d, "limit_lei", true, "unknown")}</td>
+        <td class="num">${d.limit_lei != null && used != null ? fmt(d.limit_lei - used, dec(d.limit_lei - used)) : "–"}</td>
         <td class="num">${cell(d, "apr_percent", true, "unknown")}</td>
         <td class="num">${cell(d, "amount_due_lei")}</td>
-        <td>${`<input class="cell" type="date" data-t="debts" data-id="${d.id}" data-f="due_date" value="${d.due_date ?? ""}">`}</td>
+        <td>${`<input class="cell" type="date" data-t="debts" data-id="${d.id}" data-f="due_date" value="${d.due_date ?? ""}">`}${d.due_day ? `<div class="small muted">monthly, day ${d.due_day}</div>` : ""}</td>
         <td class="num">${cell(d, "minimum_lei")}</td></tr>`;
     }).join("");
 }
@@ -451,7 +452,49 @@ function parseQuick(text) {
   return r;
 }
 
-// ----- quick entry -----
+// ----- notes: Claude reads the sentence, you confirm -----
+async function understandNote(text) {
+  const box = $("#quick-preview");
+  box.hidden = false;
+  box.innerHTML = `<span class="muted">Reading…</span>`;
+  let r;
+  try { r = await api("/api/understand", { text, today: S.today }); }
+  catch (err) {
+    if (/ANTHROPIC_API_KEY/.test(err.message)) {   // no key yet: fall back to the simple one-number entry
+      quickParse(text);
+      box.insertAdjacentHTML("beforeend", `<span class="small muted">Simple mode. To understand full sentences: ${esc(err.message)}</span>`);
+      return;
+    }
+    box.innerHTML = `<span>${esc(err.message)}</span> <button class="ghost" id="qc">Close</button>`;
+    $("#qc").onclick = () => (box.hidden = true);
+    return;
+  }
+  const qs = r.questions.length ? `<div class="questions">${r.questions.map((q) => `<div>? ${esc(q)}</div>`).join("")}</div>` : "";
+  box.innerHTML = `<div class="proposals">
+      ${r.actions.length ? `<div class="small muted">Understood. Untick anything wrong, then save.</div>
+        <ul>${r.actions.map((a, i) => `<li><label><input type="checkbox" data-i="${i}" checked> ${esc(a.summary)}</label></li>`).join("")}</ul>`
+        : `<div class="muted">Nothing to save from that.</div>`}
+      ${qs}
+      <div class="row-form">${r.actions.length ? `<button class="primary" id="qs">Save</button>` : ""} <button class="ghost" id="qc">${r.actions.length ? "Cancel" : "Close"}</button></div>
+    </div>`;
+  $("#qc").onclick = () => (box.hidden = true);
+  if (!r.actions.length) return;
+  $("#qs").onclick = async () => {
+    const chosen = [...box.querySelectorAll("input[data-i]:checked")].map((c) => r.actions[+c.dataset.i]);
+    if (!chosen.length) { box.hidden = true; return; }
+    $("#qs").disabled = true;
+    try {
+      const res = await api("/api/apply", { actions: chosen, today: S.today });
+      $("#quick-text").value = "";
+      load(res.state);
+      box.hidden = false;
+      box.innerHTML = `<span>Saved ${res.applied.length} change${res.applied.length === 1 ? "" : "s"}.</span>`;
+      setTimeout(() => (box.hidden = true), 2500);
+    } catch (err) { $("#qs").disabled = false; box.insertAdjacentHTML("beforeend", `<div class="small">${esc(err.message)}</div>`); }
+  };
+}
+
+// ----- quick entry (simple mode) -----
 async function quickParse(text) {
   const r = parseQuick(text);
   const box = $("#quick-preview");
@@ -547,7 +590,8 @@ document.addEventListener("change", async (e) => {
     catch (err) { el.style.borderColor = "var(--s4)"; el.title = "Not saved: " + err.message; }
   }
 });
-$("#quick").addEventListener("submit", (e) => { e.preventDefault(); const t = $("#quick-text").value.trim(); if (t) quickParse(t); });
+$("#quick").addEventListener("submit", (e) => { e.preventDefault(); const t = $("#quick-text").value.trim(); if (t) understandNote(t); });
+$("#quick-text").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("#quick").requestSubmit(); } });
 $("#income-form").month.addEventListener("change", fillIncomeInputs);
 $("#income-form").addEventListener("submit", async (e) => {
   e.preventDefault();

@@ -102,7 +102,9 @@ input:focus, select:focus { outline: 2px solid var(--accent-line); border-color:
 }
 
 .quick { display: flex; gap: 10px; }
-.quick input { flex: 1; padding: 11px 14px; font-size: 15px; }
+.quick textarea { flex: 1; padding: 11px 14px; font: inherit; font-size: 15px; border: 1px solid var(--line); border-radius: 8px; resize: vertical; min-height: 48px; }
+.quick textarea:focus { outline: 2px solid var(--accent-line); border-color: var(--accent); }
+.quick button { align-self: flex-start; }
 .quick-preview { margin-top: 10px; padding: 12px 14px; background: var(--accent-soft); border: 1px solid var(--accent-line); border-radius: var(--radius); display: flex; gap: 10px; flex-wrap: wrap; align-items: center; font-size: 14px; }
 .quick-preview input.amt { width: 120px; }
 .quick-preview input[type=date] { width: 150px; }
@@ -164,3 +166,9 @@ a.ghost { text-decoration: none; display: inline-block; }
   .tabs { gap: 18px; overflow-x: auto; }
   .tabs button { white-space: nowrap; }
 }
+
+.proposals { width: 100%; }
+.proposals ul { list-style: none; padding: 0; margin: 8px 0 12px; }
+.proposals li { padding: 5px 0; border-bottom: 1px solid var(--accent-line); }
+.proposals label { display: flex; gap: 10px; align-items: baseline; cursor: pointer; }
+.questions { margin: 0 0 12px; color: var(--text-2); font-size: 14px; }

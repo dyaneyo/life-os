@@ -1,16 +1,17 @@
 // Life OS API: one handler for every /api route. Runs on Vercel and in server.js locally.
 const crypto = require("crypto");
 const postgres = require("postgres");
+const { understand } = require("./_understand");
 
 const STREAMS = ["content_brand_ugc", "consultancy", "digital_products", "other"];
 const MODES = ["Push", "Maintain", "Idea", "Park"];
 const KINDS = ["cash", "debt", "asset", "income_expected"];
 const EDITABLE = {
-  debts: ["limit_lei", "apr_percent", "amount_due_lei", "due_date", "minimum_lei", "notes"],
+  debts: ["limit_lei", "apr_percent", "amount_due_lei", "due_date", "due_day", "minimum_lei", "notes"],
   payments: ["target_date", "item", "amount_lei", "note", "done"],
   projects: ["area", "project", "mode", "next_action", "progress", "outcome_2027", "calendar_tag", "last_reviewed"],
 };
-const NUMERIC = new Set(["limit_lei", "apr_percent", "amount_due_lei", "minimum_lei", "amount_lei", "progress", "done"]);
+const NUMERIC = new Set(["due_day", "limit_lei", "apr_percent", "amount_due_lei", "minimum_lei", "amount_lei", "progress", "done"]);
 const TZ = process.env.LIFEOS_TZ || "Europe/Bucharest";
 
 const SCHEMA = `
@@ -28,6 +29,7 @@ CREATE TABLE IF NOT EXISTS income (id SERIAL PRIMARY KEY, month TEXT, stream TEX
 CREATE TABLE IF NOT EXISTS targets (metric TEXT PRIMARY KEY, value TEXT, unit TEXT, note TEXT);
 CREATE TABLE IF NOT EXISTS projects (id SERIAL PRIMARY KEY, area TEXT, project TEXT, mode TEXT, next_action TEXT,
   progress DOUBLE PRECISION, outcome_2027 TEXT, calendar_tag TEXT, last_reviewed TEXT);
+ALTER TABLE debts ADD COLUMN IF NOT EXISTS due_day INTEGER;
 CREATE TABLE IF NOT EXISTS imports (kind TEXT PRIMARY KEY, file_name TEXT, rows INTEGER, at TIMESTAMPTZ DEFAULT now());
 `;
 
@@ -193,6 +195,70 @@ async function state(sql) {
   };
 }
 
+// ---------- apply one confirmed change ----------
+async function applyAction(tx, a, day) {
+  const str = (v) => (v == null ? null : String(v).trim() || null);
+  const date = isDate(a.date) ? a.date : day;
+  const need = (v, what) => { if (v == null) throw httpError(400, `${what} missing in: ${a.summary || a.type}`); return v; };
+  switch (a.type) {
+    case "set_balance": {
+      const kind = KINDS.includes(a.kind) ? a.kind : "cash";
+      await tx`INSERT INTO balances (date, account, kind, amount_lei, note, source)
+        VALUES (${date}, ${need(str(a.account), "Account")}, ${kind}, ${need(num(a.amount), "Amount")}, ${str(a.note) || ""}, 'note')`;
+      break;
+    }
+    case "update_debt":
+    case "add_debt_account": {
+      const acc = need(str(a.account), "Account");
+      const type = /card|credit|card/i.test(acc) ? "credit_card" : /mortgage|ipotec/i.test(acc) ? "mortgage" : "loan";
+      const dueDay = a.due_day == null ? null : Math.round(num(a.due_day));
+      await tx`INSERT INTO debts (account, type, limit_lei, apr_percent, amount_due_lei, due_date, due_day, minimum_lei, notes)
+        VALUES (${acc}, ${type}, ${num(a.limit_lei)}, ${num(a.apr_percent)}, ${num(a.amount_due_lei)}, ${isDate(a.due_date) ? a.due_date : null},
+                ${dueDay}, ${num(a.minimum_lei)}, ${str(a.note) || ""})
+        ON CONFLICT (account) DO UPDATE SET
+          limit_lei = COALESCE(excluded.limit_lei, debts.limit_lei),
+          apr_percent = COALESCE(excluded.apr_percent, debts.apr_percent),
+          amount_due_lei = COALESCE(excluded.amount_due_lei, debts.amount_due_lei),
+          due_date = COALESCE(excluded.due_date, debts.due_date),
+          due_day = COALESCE(excluded.due_day, debts.due_day),
+          minimum_lei = COALESCE(excluded.minimum_lei, debts.minimum_lei)`;
+      break;
+    }
+    case "record_payment":
+    case "plan_payment": {
+      const note = [str(a.from_account) && `from ${str(a.from_account)}`, str(a.account) && `for ${str(a.account)}`, str(a.note)].filter(Boolean).join(", ");
+      await tx`INSERT INTO payments (target_date, item, amount_lei, note, done)
+        VALUES (${date}, ${need(str(a.item), "What")}, ${num(a.amount)}, ${note}, ${a.type === "record_payment" ? 1 : 0})`;
+      break;
+    }
+    case "mark_payment_done":
+      await tx`UPDATE payments SET done = 1 WHERE id = ${need(a.payment_id, "Payment")}`;
+      break;
+    case "add_income": {
+      if (!STREAMS.includes(a.stream) || !/^\d{4}-\d\d$/.test(a.month || "")) throw httpError(400, `Month or stream missing in: ${a.summary}`);
+      await tx`INSERT INTO income (month, stream, amount_lei, note) VALUES (${a.month}, ${a.stream}, ${need(num(a.amount), "Amount")}, ${str(a.note) || ""})
+        ON CONFLICT (month, stream) DO UPDATE SET amount_lei = excluded.amount_lei`;
+      break;
+    }
+    case "add_project":
+      await tx`INSERT INTO projects (area, project, mode, next_action, outcome_2027, last_reviewed)
+        VALUES (${str(a.area) || ""}, ${need(str(a.project), "Project")}, ${MODES.includes(a.mode) ? a.mode : "Idea"}, ${str(a.next_action) || ""}, ${str(a.outcome_2027) || ""}, ${day})`;
+      break;
+    case "update_project":
+      await tx`UPDATE projects SET
+        mode = COALESCE(${MODES.includes(a.mode) ? a.mode : null}, mode),
+        next_action = COALESCE(${str(a.next_action)}, next_action),
+        outcome_2027 = COALESCE(${str(a.outcome_2027)}, outcome_2027),
+        area = COALESCE(${str(a.area)}, area),
+        last_reviewed = ${day}
+        WHERE id = ${need(a.project_id, "Project")}`;
+      break;
+    default:
+      throw httpError(400, "Unknown change type");
+  }
+  return a.summary || a.type;
+}
+
 // ---------- routes ----------
 async function route(req, path, b) {
   if (path === "login" && req.method === "POST") {
@@ -229,6 +295,19 @@ async function route(req, path, b) {
       }
     });
     return { body: { results, state: await state(sql) } };
+  }
+  if (path === "understand") {
+    const text = String(b.text || "").trim();
+    if (!text) throw httpError(400, "Type something first");
+    if (text.length > 4000) throw httpError(400, "That note is too long. Split it in parts.");
+    const s = await state(sql);
+    if (b.today && isDate(b.today)) s.today = b.today;
+    return { body: await understand(text, s) };
+  }
+  if (path === "apply") {
+    const done = [];
+    await sql.begin(async (tx) => { for (const a of b.actions || []) done.push(await applyAction(tx, a, isDate(b.today) ? b.today : today())); });
+    return { body: { applied: done, state: await state(sql) } };
   }
   if (path === "balance") {
     const account = String(b.account || "").trim();
