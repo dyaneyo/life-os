@@ -232,8 +232,23 @@ async function applyAction(tx, a, day) {
       break;
     }
     case "mark_payment_done":
-      await tx`UPDATE payments SET done = 1 WHERE id = ${need(a.payment_id, "Payment")}`;
+      await tx`UPDATE payments SET done = 1 WHERE id = ${Number(need(a.payment_id, "Payment"))}`;
       break;
+    case "set_installment": {
+      const n = Math.round(need(num(a.installment_number), "Installment number"));
+      const of = Math.round(need(num(a.of_total), "Number of installments"));
+      const monthly = need(num(a.amount), "Monthly amount");
+      const future = Math.round((of - n) * monthly * 100) / 100;
+      let id = str(a.plan_id);
+      if (!id) {  // match a known plan by monthly amount and length
+        const m = await tx`SELECT plan_id FROM ing_installments WHERE of_total = ${of} AND abs(installment_lei - ${monthly}) < 0.01 ORDER BY start_date`;
+        id = m[0]?.plan_id || null;
+      }
+      if (id) await tx`UPDATE ing_installments SET installment_number = ${n}, of_total = ${of}, installment_lei = ${monthly}, future_total_lei = ${future} WHERE plan_id = ${id}`;
+      else await tx`INSERT INTO ing_installments VALUES (${"note-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 5)}, 'note', ${Math.round(of * monthly * 100) / 100},
+        ${day}, ${monthly}, ${n}, ${of}, ${future})`;
+      break;
+    }
     case "add_income": {
       if (!STREAMS.includes(a.stream) || !/^\d{4}-\d\d$/.test(a.month || "")) throw httpError(400, `Month or stream missing in: ${a.summary}`);
       await tx`INSERT INTO income (month, stream, amount_lei, note) VALUES (${a.month}, ${a.stream}, ${need(num(a.amount), "Amount")}, ${str(a.note) || ""})
@@ -251,7 +266,7 @@ async function applyAction(tx, a, day) {
         outcome_2027 = COALESCE(${str(a.outcome_2027)}, outcome_2027),
         area = COALESCE(${str(a.area)}, area),
         last_reviewed = ${day}
-        WHERE id = ${need(a.project_id, "Project")}`;
+        WHERE id = ${Number(need(a.project_id, "Project"))}`;
       break;
     default:
       throw httpError(400, "Unknown change type");

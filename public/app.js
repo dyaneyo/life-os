@@ -366,7 +366,22 @@ function drawNetWorth() {
 
 function drawIng() {
   const el = $("#ing-chart");
-  const rows = S.ing_projection;
+  // Built from the installment plans, so it follows every update: statement i still carries
+  // each plan whose installment_number + i <= of_total.
+  let rows = S.ing_projection;
+  const plans = S.ing_installments;
+  if (plans.length) {
+    const ing = S.debts.find((d) => /^ing/i.test(d.account) && d.type === "credit_card");
+    const first = ing?.due_date || rows[0]?.statement_due || S.today;
+    const day = ing?.due_day || +first.slice(8, 10);
+    const months = Math.max(...plans.map((p) => p.of_total - p.installment_number)) + 1;
+    rows = [];
+    for (let i = 0; i < Math.min(months, 12); i++) {
+      const ym = addMonths(first.slice(0, 7), i);
+      const total = plans.filter((p) => p.installment_number + i <= p.of_total).reduce((a, p) => a + p.installment_lei, 0);
+      rows.push({ statement_due: `${ym}-${String(day).padStart(2, "0")}`, installments_lei: Math.round(total * 100) / 100, note: "From the installment plans; new withdrawals not included" });
+    }
+  }
   if (!rows.length) { el.innerHTML = `<p class="muted small">Upload ing_projection.csv to see this.</p>`; $("#ing-plans").innerHTML = ""; return; }
   const W = Math.max(280, el.clientWidth || 500), H = 180;
   const m = { l: 12, r: 12, t: 24, b: 26 };
