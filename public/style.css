@@ -174,3 +174,10 @@ a.ghost { text-decoration: none; display: inline-block; }
 .questions { margin: 0 0 12px; color: var(--text-2); font-size: 14px; }
 
 #inst-cards { margin-bottom: 8px; }
+.chips.series { margin-bottom: 10px; }
+.chips.series button .sw { margin-right: 6px; }
+.chips.series button:not(.on) { opacity: .55; }
+.chips.series button:not(.on) .sw { background: var(--line) !important; }
+.mp-details { margin-bottom: 8px; }
+#mp-table tfoot td { border-top: 1px solid var(--line); }
+#mp-table .sw { margin-right: 4px; }

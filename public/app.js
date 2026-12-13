@@ -364,51 +364,113 @@ function drawNetWorth() {
     (miss.length ? `Not included yet: ${miss.join(", ")}.` : "");
 }
 
-let instCard = null;  // which card the installments chart shows
-function drawIng() {
-  const el = $("#ing-chart");
+// ----- monthly debt payments: installments per card + fixed monthly debts -----
+const SERIES_COLORS = ["--s1", "--s2", "--s3", "--s4"];
+let mpOff = new Set(JSON.parse(localStorage.getItem("lifeos.mpOff") || "[]"));  // display preference only
+const ymOf = (iso) => (iso || S.today).slice(0, 7);
+
+function debtSeries() {
   const plansAll = S.ing_installments.map((p) => ({ ...p, account: p.account || "ING credit card" }));
-  const cards = [...new Set(plansAll.map((p) => p.account))];
+  const cards = [...new Set(plansAll.map((p) => p.account))].sort();
+  const out = [];
+  for (const acc of cards) {
+    const plans = plansAll.filter((p) => p.account === acc);
+    const debt = S.debts.find((d) => d.account === acc);
+    const first = ymOf(debt?.due_date || (/^ing/i.test(acc) && S.ing_projection[0]?.statement_due) || S.today);
+    const months = Math.max(...plans.map((p) => p.of_total - p.installment_number)) + 1;
+    const by = {};
+    for (let i = 0; i < months; i++) {
+      const t = plans.filter((p) => p.installment_number + i <= p.of_total).reduce((a, p) => a + p.installment_lei, 0);
+      if (t > 0) by[addMonths(first, i)] = Math.round(t * 100) / 100;
+    }
+    out.push({ key: acc, label: acc, kind: "installments", by, plans, first });
+  }
+  // Mortgages and loans with a monthly amount and no installment plans: a fixed payment every month.
+  for (const d of S.debts) {
+    if (cards.includes(d.account) || d.type === "credit_card" || !d.amount_due_lei) continue;
+    out.push({ key: d.account, label: d.account, kind: "fixed", amount: d.amount_due_lei, by: {} });
+  }
+  // fixed series run across the whole horizon
+  const allMonths = out.flatMap((s) => Object.keys(s.by)).sort();
+  const start = allMonths[0] || ymOf(S.today);
+  let end = allMonths.at(-1) || addMonths(start, 11);
+  if (end < addMonths(start, 11)) end = addMonths(start, 11);
+  for (const s of out.filter((x) => x.kind === "fixed")) for (let m = start; m <= end; m = addMonths(m, 1)) s.by[m] = s.amount;
+  out.forEach((s, i) => (s.color = SERIES_COLORS[i % SERIES_COLORS.length]));
+  const months = []; for (let m = start; m <= end; m = addMonths(m, 1)) months.push(m);
+  return { series: out, months };
+}
+
+function drawMonthly() {
+  const { series, months } = debtSeries();
+  $("#mp-series").innerHTML = series.map((s) => `<button class="${mpOff.has(s.key) ? "" : "on"}" data-series="${esc(s.key)}" aria-pressed="${!mpOff.has(s.key)}">
+      <span class="sw" style="background:var(${s.color})"></span>${esc(s.label)}${s.kind === "fixed" ? ` <span class="muted">(fixed ${fmt(s.amount)})</span>` : ""}</button>`).join("");
+  const on = series.filter((s) => !mpOff.has(s.key));
+  const el = $("#mp-chart");
+  if (!series.length) { el.innerHTML = `<p class="muted small">No installment plans or monthly debts yet.</p>`; $("#mp-table").innerHTML = ""; $("#mp-note").textContent = ""; return; }
+  const totals = months.map((m) => on.reduce((a, s) => a + (s.by[m] || 0), 0));
+
+  // chart: stacked bars, 2px surface gap between layers, total above
+  const W = Math.max(320, el.clientWidth || 900), H = 280;
+  const mg = { l: 48, r: 12, t: 22, b: 30 };
+  const pw = W - mg.l - mg.r, ph = H - mg.t - mg.b;
+  const yMax = Math.max(1000, Math.ceil(Math.max(...totals, 1) * 1.12 / 1000) * 1000);
+  const step = yMax > 12000 ? 4000 : yMax > 6000 ? 2000 : 1000;
+  const band = pw / months.length, bw = Math.max(4, Math.min(28, band * 0.62));
+  const x = (i) => mg.l + band * i + band / 2, y = (v) => mg.t + ph - (v / yMax) * ph;
+  const every = Math.ceil(48 / band);
+  let g = "";
+  for (let v = 0; v <= yMax; v += step) g += `<line x1="${mg.l}" x2="${mg.l + pw}" y1="${y(v)}" y2="${y(v)}" stroke="${css(v ? "--grid" : "--line")}"/><text x="${mg.l - 8}" y="${y(v) + 4}" text-anchor="end">${v ? fmt(v / 1000) + "k" : "0"}</text>`;
+  months.forEach((m, i) => {
+    let base = 0;
+    const segs = on.map((s) => [s, s.by[m] || 0]).filter(([, v]) => v > 0);
+    segs.forEach(([s, v], k) => {
+      const y0 = y(base) - (k ? 2 : 0), y1 = y(base + v), h = Math.max(1, y0 - y1), top = k === segs.length - 1, r = top ? Math.min(4, h, bw / 2) : 0, x0 = x(i) - bw / 2;
+      g += `<path fill="var(${s.color})" d="M${x0},${y0} V${y0 - h + r} Q${x0},${y0 - h} ${x0 + r},${y0 - h} H${x0 + bw - r} Q${x0 + bw},${y0 - h} ${x0 + bw},${y0 - h + r} V${y0} Z"/>`;
+      base += v;
+    });
+    if (i % every === 0) {
+      if (totals[i]) g += `<text x="${x(i)}" y="${y(totals[i]) - 6}" text-anchor="middle" style="fill:var(--text);font-size:11px">${fmt(totals[i] / 1000, 1)}k</text>`;
+      g += `<text x="${x(i)}" y="${H - 10}" text-anchor="middle">${MON[+m.slice(5) - 1]}${m.endsWith("-01") || i === 0 ? " " + m.slice(2, 4) : ""}</text>`;
+    }
+    g += `<rect class="hit" data-i="${i}" x="${mg.l + band * i}" y="${mg.t}" width="${band}" height="${ph}" fill="transparent"/>`;
+  });
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}" role="img" aria-label="Debt payments per month">${g}</svg>`;
+  el.querySelectorAll(".hit").forEach((r) => {
+    r.addEventListener("mousemove", (e) => {
+      const i = +r.dataset.i, m = months[i];
+      showTip(e, `<b>${monthLabel(m)}</b>` + on.map((s) => `<div class="r"><span><span class="sw" style="background:var(${s.color})"></span>${esc(s.label)}</span><span>${fmt(s.by[m] || 0, 2)}</span></div>`).join("") +
+        `<div class="r" style="border-top:1px solid var(--line);margin-top:4px;padding-top:4px"><span>Total</span><span>${lei(totals[i], 2)}</span></div>`);
+      r.setAttribute("fill", "rgba(194,116,0,0.05)");
+    });
+    r.addEventListener("mouseleave", () => { hideTip(); r.setAttribute("fill", "transparent"); });
+  });
+
+  // table
+  const grand = totals.reduce((a, b) => a + b, 0);
+  const colTotal = (s) => months.reduce((a, m) => a + (s.by[m] || 0), 0);
+  $("#mp-table").innerHTML = `<thead><tr><th>Month</th>${on.map((s) => `<th class="num" title="${esc(s.label)}"><span class="sw" style="background:var(${s.color})"></span>${esc(s.label.split(" ")[0])}</th>`).join("")}<th class="num">Total</th></tr></thead><tbody>` +
+    months.map((m, i) => `<tr><td style="white-space:nowrap">${MON[+m.slice(5) - 1]} ${m.slice(0, 4)}</td>${on.map((s) => `<td class="num">${s.by[m] ? fmt(s.by[m], 2) : "–"}</td>`).join("")}<td class="num"><b>${fmt(totals[i], 2)}</b></td></tr>`).join("") +
+    `</tbody><tfoot><tr><td><b>Total</b></td>${on.map((s) => `<td class="num"><b>${fmt(colTotal(s), 2)}</b></td>`).join("")}<td class="num"><b>${fmt(grand, 2)}</b></td></tr></tfoot>`;
+  const fixed = series.filter((s) => s.kind === "fixed").map((s) => s.label);
+  $("#mp-note").textContent = `${monthLabel(months[0])} to ${monthLabel(months.at(-1))}: ${lei(grand)} for the selected debts. ` +
+    `Installments come from the plans; new purchases in installments are not included.` + (fixed.length ? ` ${fixed.join(", ")}: same amount every month, from the Debts table.` : "");
+}
+
+let instCard = null;  // which card's plans are listed
+function drawIng() {
+  drawMonthly();
+  const plansAll = S.ing_installments.map((p) => ({ ...p, account: p.account || "ING credit card" }));
+  const cards = [...new Set(plansAll.map((p) => p.account))].sort();
   if (!cards.includes(instCard)) instCard = cards[0] || null;
   $("#inst-cards").innerHTML = cards.length > 1 ? cards.map((c) => `<button class="${c === instCard ? "on" : ""}" data-card="${esc(c)}">${esc(c)}</button>`).join("") : "";
-  // Built from the plans, so it follows every update: statement i still carries each plan
-  // whose installment_number + i <= of_total. Statement 0 is the next bill due.
   const plans = plansAll.filter((p) => p.account === instCard);
-  let rows = [];
-  if (plans.length) {
-    const debt = S.debts.find((d) => d.account === instCard);
-    const first = debt?.due_date || (/^ing/i.test(instCard) && S.ing_projection[0]?.statement_due) || S.today;
-    const day = debt?.due_day || +first.slice(8, 10);
-    const months = Math.max(...plans.map((p) => p.of_total - p.installment_number)) + 1;
-    for (let i = 0; i < Math.min(months, 12); i++) {
-      const ym = addMonths(first.slice(0, 7), i);
-      const total = plans.filter((p) => p.installment_number + i <= p.of_total).reduce((a, p) => a + p.installment_lei, 0);
-      const last = new Date(Date.UTC(+ym.slice(0, 4), +ym.slice(5, 7), 0)).getUTCDate();  // 29 Feb -> 28 Feb
-      rows.push({ statement_due: `${ym}-${String(Math.min(day, last)).padStart(2, "0")}`, installments_lei: Math.round(total * 100) / 100 });
-    }
-    const still = plans.reduce((a, p) => a + p.future_total_lei, 0);
-    const lastYm = addMonths(first.slice(0, 7), months - 1);
-    $("#inst-summary").textContent = `${plans.length} plans · ${lei(rows[0].installments_lei, 2)} on the next bill · ${lei(still)} still to pay after it · last installment ${monthLabel(lastYm)}. New purchases in installments are not included.`;
-  } else $("#inst-summary").textContent = "";
-  if (!rows.length) { el.innerHTML = `<p class="muted small">No installment plans yet. Upload a CSV in Files or describe them in the box above.</p>`; $("#ing-plans").innerHTML = ""; return; }
-  const W = Math.max(280, el.clientWidth || 500), H = 180;
-  const m = { l: 12, r: 12, t: 24, b: 26 };
-  const pw = W - m.l - m.r, ph = H - m.t - m.b;
-  const max = Math.max(...rows.map((r) => r.installments_lei), 1);
-  const band = pw / rows.length, bw = Math.min(42, band * 0.5);
-  const every = Math.ceil(46 / band);  // label every Nth bar so text never collides
-  let g = `<line x1="${m.l}" x2="${m.l + pw}" y1="${m.t + ph}" y2="${m.t + ph}" stroke="${css("--line")}"/>`;
-  rows.forEach((r, i) => {
-    const h = (r.installments_lei / max) * ph, cx = m.l + band * i + band / 2, top = m.t + ph - h, rr = Math.min(4, h);
-    g += `<path fill="${css("--accent")}" d="M${cx - bw / 2},${m.t + ph} V${top + rr} Q${cx - bw / 2},${top} ${cx - bw / 2 + rr},${top} H${cx + bw / 2 - rr} Q${cx + bw / 2},${top} ${cx + bw / 2},${top + rr} V${m.t + ph} Z"><title>${shortDate(r.statement_due)}: ${fmt(r.installments_lei, 2)} lei</title></path>`;
-    if (i % every === 0) {
-      g += `<text x="${cx}" y="${top - 6}" text-anchor="middle" style="fill:var(--text)">${fmt(r.installments_lei)}</text>`;
-      g += `<text x="${cx}" y="${H - 8}" text-anchor="middle">${shortDate(r.statement_due)}${r.statement_due.slice(5, 7) === "01" ? " " + r.statement_due.slice(2, 4) : ""}</text>`;
-    }
-  });
-  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}">${g}</svg>`;
+  if (!plans.length) { $("#inst-summary").textContent = "No installment plans yet. Upload a CSV in Files or describe them in the box above."; $("#ing-plans").innerHTML = ""; return; }
+  const monthly = plans.reduce((a, p) => a + p.installment_lei, 0), still = plans.reduce((a, p) => a + p.future_total_lei, 0);
+  $("#inst-summary").textContent = `${plans.length} plans · ${lei(monthly, 2)} on the next bill · ${lei(still)} still to pay after it.`;
   $("#ing-plans").innerHTML = `<tr><th>Purchase</th><th>Date</th><th class="num">Monthly</th><th class="num">Paid</th><th class="num">Still to pay</th></tr>` +
-    [...plans].sort((a, b) => b.future_total_lei - a.future_total_lei).map((p) => `<tr><td title="${esc(p.note || "")}">${esc(p.origin || "")}</td><td class="muted small">${shortDate(p.start_date)} ${p.start_date.slice(2, 4)}</td><td class="num">${fmt(p.installment_lei, 2)}</td><td class="num">${p.installment_number}/${p.of_total}</td><td class="num">${fmt(p.future_total_lei, 2)}</td></tr>`).join("");
+    [...plans].sort((a, b) => b.future_total_lei - a.future_total_lei).map((p) => `<tr><td title="${esc(p.note || "")}">${esc(p.origin || "")}</td><td class="muted small">${shortDate(p.start_date)} ${p.start_date.slice(2, 4)}</td><td class="num">${fmt(p.installment_lei, 2)}</td><td class="num">${p.installment_number}/${p.of_total}</td><td class="num">${fmt(p.future_total_lei, 2)}</td></tr>`).join("") +
+    `<tr><td><b>Total</b></td><td></td><td class="num"><b>${fmt(monthly, 2)}</b></td><td></td><td class="num"><b>${fmt(still, 2)}</b></td></tr>`;
 }
 
 function renderBalances() {
@@ -605,6 +667,8 @@ function showTab(name) {
 document.addEventListener("click", (e) => {
   const tab = e.target.closest("[data-tab]"); if (tab) return showTab(tab.dataset.tab);
   const go = e.target.closest("[data-go]"); if (go) return showTab(go.dataset.go);
+  const ser = e.target.closest("[data-series]");
+  if (ser) { const k = ser.dataset.series; mpOff.has(k) ? mpOff.delete(k) : mpOff.add(k); localStorage.setItem("lifeos.mpOff", JSON.stringify([...mpOff])); return drawMonthly(); }
   const card = e.target.closest("[data-card]"); if (card) { instCard = card.dataset.card; return drawIng(); }
   const mf = e.target.closest("[data-mode]"); if (mf) { modeFilter = mf.dataset.mode; return renderProjects(); }
   if (e.target.classList.contains("note")) e.target.classList.toggle("open");
