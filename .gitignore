@@ -1,0 +1,11 @@
+node_modules/
+.env*
+.vercel/
+data/
+*.csv
+*.zip
+*.db
+*.json.bak
+life-os-backup-*.json
+CLAUDE.md
+shots/

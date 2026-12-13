@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Life OS</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div id="login" class="login" hidden>
+  <form id="login-form">
+    <div class="brand">Life OS</div>
+    <input type="password" name="password" placeholder="Password" autocomplete="current-password" required autofocus>
+    <button class="primary">Sign in</button>
+    <p class="small muted" id="login-msg"></p>
+  </form>
+</div>
+<div id="app" hidden>
+<header class="top">
+  <div class="brand">Life OS <span id="today" class="muted"></span></div>
+  <div class="tiles" id="tiles"></div>
+  <nav class="tabs" role="tablist">
+    <button data-tab="income" class="on">Income vs salary</button>
+    <button data-tab="money">Money</button>
+    <button data-tab="projects">Projects</button>
+    <button data-tab="files">Files</button>
+  </nav>
+</header>
+
+<main>
+  <div id="empty" class="warning" hidden><span>No data yet. Go to <button class="link" data-tab="files">Files</button> and upload your CSV files or the zip.</span></div>
+  <!-- INCOME -->
+  <section id="tab-income" class="tab">
+    <div class="head">
+      <h2>Business income vs salary</h2>
+      <button class="link" id="income-table-toggle">Show as table</button>
+    </div>
+    <div class="legend" id="income-legend"></div>
+    <div class="chart" id="income-chart"></div>
+    <div id="income-table" hidden></div>
+
+    <h3>Enter a month</h3>
+    <form id="income-form" class="row-form">
+      <label>Month <input type="month" name="month" required></label>
+      <span id="income-inputs" class="row-form"></span>
+      <button type="submit" class="primary">Save</button>
+      <span class="muted small" id="income-saved"></span>
+    </form>
+  </section>
+
+  <!-- MONEY -->
+  <section id="tab-money" class="tab" hidden>
+    <form id="quick" class="quick" autocomplete="off">
+      <input id="quick-text" placeholder="Type a balance, e.g. “BT balance is 12,400” or “BRD 14500 yesterday”">
+      <button type="submit" class="primary">Add</button>
+    </form>
+    <div id="quick-preview" class="quick-preview" hidden></div>
+
+    <div class="stats" id="money-stats"></div>
+
+    <div class="grid2">
+      <div>
+        <div class="head"><h2>Payment calendar</h2>
+          <span><button class="link" id="cal-prev">‹</button> <span id="cal-month"></span> <button class="link" id="cal-next">›</button></span>
+        </div>
+        <div id="calendar" class="calendar"></div>
+        <ul id="payment-list" class="plist"></ul>
+        <details class="add"><summary>Add a payment</summary>
+          <form id="payment-form" class="row-form">
+            <input type="date" name="target_date" required>
+            <input name="item" placeholder="What" required>
+            <input name="amount" placeholder="Amount" inputmode="decimal">
+            <button class="primary">Add</button>
+          </form>
+        </details>
+      </div>
+      <div>
+        <div class="head"><h2>Net worth over time</h2></div>
+        <div class="chart small" id="nw-chart"></div>
+        <p class="muted small" id="nw-note"></p>
+      </div>
+    </div>
+
+    <h2>Debts</h2>
+    <div class="table-wrap"><table id="debts" class="table"></table></div>
+
+    <div class="grid2">
+      <div>
+        <h3>ING card: installments per statement</h3>
+        <div class="chart small" id="ing-chart"></div>
+        <details><summary>Installment plans</summary><table id="ing-plans" class="table compact"></table></details>
+      </div>
+      <div>
+        <h3>Balances</h3>
+        <table id="balances" class="table compact"></table>
+      </div>
+    </div>
+  </section>
+
+  <!-- PROJECTS -->
+  <section id="tab-projects" class="tab" hidden>
+    <div id="push-warning" class="warning" hidden></div>
+    <div class="head">
+      <h2>Projects</h2>
+      <div class="chips" id="mode-filter"></div>
+    </div>
+    <div class="table-wrap"><table id="projects" class="table"></table></div>
+    <details class="add"><summary>Add a project</summary>
+      <form id="project-form" class="row-form">
+        <input name="area" placeholder="Area">
+        <input name="project" placeholder="Project" required>
+        <select name="mode"></select>
+        <input name="next_action" placeholder="Next action">
+        <input name="calendar_tag" placeholder="[TAG]">
+        <button class="primary">Add</button>
+      </form>
+    </details>
+  </section>
+  <!-- FILES -->
+  <section id="tab-files" class="tab" hidden>
+    <h2>Upload</h2>
+    <p class="muted small">CSV files or a .zip of them: debts, payments, projects, income, ING installments, targets, cash snapshot. Each file is recognised by its columns.</p>
+    <label id="drop" class="drop">
+      <input type="file" id="file-input" accept=".csv,.zip,text/csv,application/zip" multiple hidden>
+      <span><b>Choose files</b> or drop them here</span>
+    </label>
+    <label class="small muted check"><input type="checkbox" id="replace"> Replace data already imported from the same kind of file</label>
+    <ul id="import-results" class="plist"></ul>
+
+    <h3>Imported so far</h3>
+    <table id="imports" class="table compact"></table>
+
+    <h3>Backup</h3>
+    <p class="small muted">Download everything as one JSON file. Keep it on a personal device or in your personal Google Drive, not on the work laptop.</p>
+    <p><a class="ghost" href="/api/export" download>Download backup</a> <button class="ghost" id="logout">Sign out</button></p>
+  </section>
+</main>
+</div>
+
+<div id="tip" class="tip" hidden></div>
+<script src="/app.js"></script>
+</body>
+</html>

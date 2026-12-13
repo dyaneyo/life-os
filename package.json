@@ -1,0 +1,15 @@
+{
+  "name": "life-os",
+  "version": "1.0.0",
+  "description": "Personal dashboard",
+  "scripts": {
+    "dev": "node server.js"
+  },
+  "dependencies": {
+    "postgres": "^3.4.11"
+  },
+  "private": true,
+  "engines": {
+    "node": ">=18"
+  }
+}
