@@ -201,7 +201,7 @@ async function state(sql) {
     sql`SELECT kind, file_name, rows, at FROM imports ORDER BY at`,
   ]);
   return {
-    today: today(), debts, balances, payments, ing_installments: inst, ing_projection: proj, income,
+    today: today(), version: (process.env.VERCEL_GIT_COMMIT_SHA || "local").slice(0, 7), debts, balances, payments, ing_installments: inst, ing_projection: proj, income,
     targets: Object.fromEntries(targets.map((t) => [t.metric, t])), projects, imports,
     streams: STREAMS, modes: MODES, kinds: KINDS,
   };

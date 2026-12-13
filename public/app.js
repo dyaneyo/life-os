@@ -86,6 +86,7 @@ function render() {
   const empty = !S.projects.length && !S.debts.length && !S.balances.length;
   $("#empty").hidden = !empty || !$("#tab-files").hidden;
   renderFiles();
+  $("#version").textContent = "Version " + (S.version || "?");
   $("#today").textContent = new Date(S.today).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", year: "numeric" });
   renderTiles();
   renderIncome();
