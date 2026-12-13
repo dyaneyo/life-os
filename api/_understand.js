@@ -42,7 +42,7 @@ Action types:
 - record_payment: money already paid or moved. item (short), amount, date, from_account, account (what it paid). If it matches an open planned payment, use mark_payment_done with payment_id instead.
 - plan_payment: a future payment. item, amount, date.
 - mark_payment_done: payment_id of an open planned payment that the note says was paid.
-- set_installment: one installment plan on a credit card ("rata 2 din 3, 1500" = installment 2 of 3, 1500 per month). account, installment_number, of_total, amount (the monthly installment), plan_id if it matches a known plan (match by account, monthly amount and of_total). One action per plan.
+- set_installment: one installment plan on a credit card ("rata 2 din 3, 1500" = installment 2 of 3, 1500 per month). account, installment_number, of_total, amount (the monthly installment), plan_id if it matches a known plan (match by account, merchant, monthly amount and of_total). One action per plan.
 - add_income: business income. month (YYYY-MM), stream, amount.
 - add_project / update_project: project (name), project_id for updates, area, mode, next_action, outcome_2027.
 
@@ -63,7 +63,7 @@ function context(s) {
     accounts: Object.values(latest).map((b) => ({ account: b.account, kind: b.kind, latest: b.amount_lei, date: b.date })),
     debts: s.debts.map((d) => ({ account: d.account, limit_lei: d.limit_lei, apr_percent: d.apr_percent, amount_due_lei: d.amount_due_lei, due_date: d.due_date, due_day: d.due_day, minimum_lei: d.minimum_lei })),
     open_payments: s.payments.filter((p) => !p.done).map((p) => ({ payment_id: p.id, date: p.target_date, item: p.item, amount: p.amount_lei })),
-    installment_plans: (s.ing_installments || []).map((p) => ({ plan_id: p.plan_id, account: "ING credit card", monthly: p.installment_lei, installment_number: p.installment_number, of_total: p.of_total, original: p.original_amount_lei })),
+    installment_plans: (s.ing_installments || []).map((p) => ({ plan_id: p.plan_id, account: p.account || "ING credit card", merchant: p.origin, monthly: p.installment_lei, installment_number: p.installment_number, of_total: p.of_total, original: p.original_amount_lei })),
     projects: s.projects.map((p) => ({ project_id: p.id, project: p.project, mode: p.mode })),
   });
 }

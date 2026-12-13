@@ -31,6 +31,10 @@ CREATE TABLE IF NOT EXISTS projects (id SERIAL PRIMARY KEY, area TEXT, project T
   progress DOUBLE PRECISION, outcome_2027 TEXT, calendar_tag TEXT, last_reviewed TEXT);
 ALTER TABLE debts ADD COLUMN IF NOT EXISTS due_day INTEGER;
 CREATE TABLE IF NOT EXISTS imports (kind TEXT PRIMARY KEY, file_name TEXT, rows INTEGER, at TIMESTAMPTZ DEFAULT now());
+ALTER TABLE imports DROP CONSTRAINT IF EXISTS imports_pkey;
+CREATE UNIQUE INDEX IF NOT EXISTS imports_kind_file ON imports (kind, file_name);
+ALTER TABLE ing_installments ADD COLUMN IF NOT EXISTS account TEXT DEFAULT 'ING credit card';
+ALTER TABLE ing_installments ADD COLUMN IF NOT EXISTS note TEXT DEFAULT '';
 `;
 
 let sql, ready;
@@ -106,7 +110,7 @@ function detect(rows, text) {
 
 async function importFile(tx, kind, rows, replace) {
   const prior = await tx`SELECT 1 FROM imports WHERE kind = ${kind}`;
-  if (prior.length && !replace && kind !== "income") return { status: "skipped", reason: "already imported (tick Replace to overwrite)" };
+  if (prior.length && !replace && !["income", "ing_installments"].includes(kind)) return { status: "skipped", reason: "already imported (tick Replace to overwrite)" };
   let n = 0;
   if (kind === "debts") {
     if (replace) { await tx`DELETE FROM debts`; await tx`DELETE FROM balances WHERE source = 'statement'`; }
@@ -136,11 +140,14 @@ async function importFile(tx, kind, rows, replace) {
       n++;
     }
   } else if (kind === "ing_installments") {
-    if (replace) await tx`DELETE FROM ing_installments`;
+    const account = (r) => r.account || "ING credit card";
+    if (replace) for (const acc of new Set(rows.map(account))) await tx`DELETE FROM ing_installments WHERE account = ${acc}`;
     for (const r of rows) {
-      await tx`INSERT INTO ing_installments VALUES (${r.plan_id}, ${r.origin}, ${num(r.original_amount_lei)}, ${r.start_date},
-        ${num(r.installment_lei)}, ${num(r.installment_number)}, ${num(r.of_total)}, ${num(r.future_total_lei)})
-        ON CONFLICT (plan_id) DO UPDATE SET installment_number = excluded.installment_number, future_total_lei = excluded.future_total_lei`;
+      await tx`INSERT INTO ing_installments (plan_id, origin, original_amount_lei, start_date, installment_lei, installment_number, of_total, future_total_lei, account, note)
+        VALUES (${r.plan_id}, ${r.origin}, ${num(r.original_amount_lei)}, ${r.start_date}, ${num(r.installment_lei)}, ${num(r.installment_number)},
+                ${num(r.of_total)}, ${num(r.future_total_lei)}, ${account(r)}, ${r.note || ""})
+        ON CONFLICT (plan_id) DO UPDATE SET installment_number = excluded.installment_number, of_total = excluded.of_total,
+          installment_lei = excluded.installment_lei, future_total_lei = excluded.future_total_lei, account = excluded.account, note = excluded.note`;
       n++;
     }
   } else if (kind === "ing_projection") {
@@ -181,7 +188,7 @@ async function state(sql) {
     sql`SELECT * FROM debts ORDER BY id`,
     sql`SELECT id, date, account, kind, amount_lei, note, source FROM balances ORDER BY date, id`,
     sql`SELECT * FROM payments ORDER BY target_date, id`,
-    sql`SELECT * FROM ing_installments ORDER BY start_date`,
+    sql`SELECT * FROM ing_installments ORDER BY account, start_date`,
     sql`SELECT * FROM ing_projection ORDER BY statement_due`,
     sql`SELECT * FROM income ORDER BY month, stream`,
     sql`SELECT * FROM targets`,
@@ -239,14 +246,16 @@ async function applyAction(tx, a, day) {
       const of = Math.round(need(num(a.of_total), "Number of installments"));
       const monthly = need(num(a.amount), "Monthly amount");
       const future = Math.round((of - n) * monthly * 100) / 100;
+      const acc = str(a.account) || "ING credit card";
       let id = str(a.plan_id);
-      if (!id) {  // match a known plan by monthly amount and length
-        const m = await tx`SELECT plan_id FROM ing_installments WHERE of_total = ${of} AND abs(installment_lei - ${monthly}) < 0.01 ORDER BY start_date`;
+      if (!id) {  // match a known plan on the same card by monthly amount and length
+        const m = await tx`SELECT plan_id FROM ing_installments WHERE account = ${acc} AND of_total = ${of} AND abs(installment_lei - ${monthly}) < 0.01 ORDER BY start_date`;
         id = m[0]?.plan_id || null;
       }
       if (id) await tx`UPDATE ing_installments SET installment_number = ${n}, of_total = ${of}, installment_lei = ${monthly}, future_total_lei = ${future} WHERE plan_id = ${id}`;
-      else await tx`INSERT INTO ing_installments VALUES (${"note-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 5)}, 'note', ${Math.round(of * monthly * 100) / 100},
-        ${day}, ${monthly}, ${n}, ${of}, ${future})`;
+      else await tx`INSERT INTO ing_installments (plan_id, origin, original_amount_lei, start_date, installment_lei, installment_number, of_total, future_total_lei, account, note)
+        VALUES (${"note-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 5)}, 'note', ${Math.round(of * monthly * 100) / 100},
+        ${day}, ${monthly}, ${n}, ${of}, ${future}, ${acc}, ${str(a.note) || ""})`;
       break;
     }
     case "add_income": {
@@ -305,7 +314,7 @@ async function route(req, path, b) {
         const r = await importFile(tx, kind, rows, !!b.replace);
         if (r.status === "imported")
           await tx`INSERT INTO imports (kind, file_name, rows) VALUES (${kind}, ${f.name}, ${r.rows})
-            ON CONFLICT (kind) DO UPDATE SET file_name = excluded.file_name, rows = excluded.rows, at = now()`;
+            ON CONFLICT (kind, file_name) DO UPDATE SET file_name = excluded.file_name, rows = excluded.rows, at = now()`;
         results.push({ file: f.name, kind, ...r });
       }
     });

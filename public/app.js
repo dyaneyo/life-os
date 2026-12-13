@@ -364,40 +364,51 @@ function drawNetWorth() {
     (miss.length ? `Not included yet: ${miss.join(", ")}.` : "");
 }
 
+let instCard = null;  // which card the installments chart shows
 function drawIng() {
   const el = $("#ing-chart");
-  // Built from the installment plans, so it follows every update: statement i still carries
-  // each plan whose installment_number + i <= of_total.
-  let rows = S.ing_projection;
-  const plans = S.ing_installments;
+  const plansAll = S.ing_installments.map((p) => ({ ...p, account: p.account || "ING credit card" }));
+  const cards = [...new Set(plansAll.map((p) => p.account))];
+  if (!cards.includes(instCard)) instCard = cards[0] || null;
+  $("#inst-cards").innerHTML = cards.length > 1 ? cards.map((c) => `<button class="${c === instCard ? "on" : ""}" data-card="${esc(c)}">${esc(c)}</button>`).join("") : "";
+  // Built from the plans, so it follows every update: statement i still carries each plan
+  // whose installment_number + i <= of_total. Statement 0 is the next bill due.
+  const plans = plansAll.filter((p) => p.account === instCard);
+  let rows = [];
   if (plans.length) {
-    const ing = S.debts.find((d) => /^ing/i.test(d.account) && d.type === "credit_card");
-    const first = ing?.due_date || rows[0]?.statement_due || S.today;
-    const day = ing?.due_day || +first.slice(8, 10);
+    const debt = S.debts.find((d) => d.account === instCard);
+    const first = debt?.due_date || (/^ing/i.test(instCard) && S.ing_projection[0]?.statement_due) || S.today;
+    const day = debt?.due_day || +first.slice(8, 10);
     const months = Math.max(...plans.map((p) => p.of_total - p.installment_number)) + 1;
-    rows = [];
     for (let i = 0; i < Math.min(months, 12); i++) {
       const ym = addMonths(first.slice(0, 7), i);
       const total = plans.filter((p) => p.installment_number + i <= p.of_total).reduce((a, p) => a + p.installment_lei, 0);
-      rows.push({ statement_due: `${ym}-${String(day).padStart(2, "0")}`, installments_lei: Math.round(total * 100) / 100, note: "From the installment plans; new withdrawals not included" });
+      const last = new Date(Date.UTC(+ym.slice(0, 4), +ym.slice(5, 7), 0)).getUTCDate();  // 29 Feb -> 28 Feb
+      rows.push({ statement_due: `${ym}-${String(Math.min(day, last)).padStart(2, "0")}`, installments_lei: Math.round(total * 100) / 100 });
     }
-  }
-  if (!rows.length) { el.innerHTML = `<p class="muted small">Upload ing_projection.csv to see this.</p>`; $("#ing-plans").innerHTML = ""; return; }
+    const still = plans.reduce((a, p) => a + p.future_total_lei, 0);
+    const lastYm = addMonths(first.slice(0, 7), months - 1);
+    $("#inst-summary").textContent = `${plans.length} plans · ${lei(rows[0].installments_lei, 2)} on the next bill · ${lei(still)} still to pay after it · last installment ${monthLabel(lastYm)}. New purchases in installments are not included.`;
+  } else $("#inst-summary").textContent = "";
+  if (!rows.length) { el.innerHTML = `<p class="muted small">No installment plans yet. Upload a CSV in Files or describe them in the box above.</p>`; $("#ing-plans").innerHTML = ""; return; }
   const W = Math.max(280, el.clientWidth || 500), H = 180;
   const m = { l: 12, r: 12, t: 24, b: 26 };
   const pw = W - m.l - m.r, ph = H - m.t - m.b;
   const max = Math.max(...rows.map((r) => r.installments_lei), 1);
   const band = pw / rows.length, bw = Math.min(42, band * 0.5);
+  const every = Math.ceil(46 / band);  // label every Nth bar so text never collides
   let g = `<line x1="${m.l}" x2="${m.l + pw}" y1="${m.t + ph}" y2="${m.t + ph}" stroke="${css("--line")}"/>`;
   rows.forEach((r, i) => {
     const h = (r.installments_lei / max) * ph, cx = m.l + band * i + band / 2, top = m.t + ph - h, rr = Math.min(4, h);
-    g += `<path fill="${css("--accent")}" d="M${cx - bw / 2},${m.t + ph} V${top + rr} Q${cx - bw / 2},${top} ${cx - bw / 2 + rr},${top} H${cx + bw / 2 - rr} Q${cx + bw / 2},${top} ${cx + bw / 2},${top + rr} V${m.t + ph} Z"><title>${esc(r.note || "")}</title></path>`;
-    g += `<text x="${cx}" y="${top - 6}" text-anchor="middle" style="fill:var(--text)">${fmt(r.installments_lei)}</text>`;
-    g += `<text x="${cx}" y="${H - 8}" text-anchor="middle">${shortDate(r.statement_due)}</text>`;
+    g += `<path fill="${css("--accent")}" d="M${cx - bw / 2},${m.t + ph} V${top + rr} Q${cx - bw / 2},${top} ${cx - bw / 2 + rr},${top} H${cx + bw / 2 - rr} Q${cx + bw / 2},${top} ${cx + bw / 2},${top + rr} V${m.t + ph} Z"><title>${shortDate(r.statement_due)}: ${fmt(r.installments_lei, 2)} lei</title></path>`;
+    if (i % every === 0) {
+      g += `<text x="${cx}" y="${top - 6}" text-anchor="middle" style="fill:var(--text)">${fmt(r.installments_lei)}</text>`;
+      g += `<text x="${cx}" y="${H - 8}" text-anchor="middle">${shortDate(r.statement_due)}${r.statement_due.slice(5, 7) === "01" ? " " + r.statement_due.slice(2, 4) : ""}</text>`;
+    }
   });
   el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}">${g}</svg>`;
-  $("#ing-plans").innerHTML = `<tr><th>Started</th><th class="num">Original</th><th class="num">Monthly</th><th class="num">Paid</th><th class="num">Still to pay</th></tr>` +
-    S.ing_installments.map((p) => `<tr><td>${shortDate(p.start_date)} ${p.start_date.slice(2, 4)}</td><td class="num">${fmt(p.original_amount_lei)}</td><td class="num">${fmt(p.installment_lei, 2)}</td><td class="num">${p.installment_number}/${p.of_total}</td><td class="num">${fmt(p.future_total_lei, 2)}</td></tr>`).join("");
+  $("#ing-plans").innerHTML = `<tr><th>Purchase</th><th>Date</th><th class="num">Monthly</th><th class="num">Paid</th><th class="num">Still to pay</th></tr>` +
+    [...plans].sort((a, b) => b.future_total_lei - a.future_total_lei).map((p) => `<tr><td title="${esc(p.note || "")}">${esc(p.origin || "")}</td><td class="muted small">${shortDate(p.start_date)} ${p.start_date.slice(2, 4)}</td><td class="num">${fmt(p.installment_lei, 2)}</td><td class="num">${p.installment_number}/${p.of_total}</td><td class="num">${fmt(p.future_total_lei, 2)}</td></tr>`).join("");
 }
 
 function renderBalances() {
@@ -594,6 +605,7 @@ function showTab(name) {
 document.addEventListener("click", (e) => {
   const tab = e.target.closest("[data-tab]"); if (tab) return showTab(tab.dataset.tab);
   const go = e.target.closest("[data-go]"); if (go) return showTab(go.dataset.go);
+  const card = e.target.closest("[data-card]"); if (card) { instCard = card.dataset.card; return drawIng(); }
   const mf = e.target.closest("[data-mode]"); if (mf) { modeFilter = mf.dataset.mode; return renderProjects(); }
   if (e.target.classList.contains("note")) e.target.classList.toggle("open");
 });
@@ -678,7 +690,7 @@ async function uploadFiles(fileList) {
     load(r.state);
   } catch (err) { res.innerHTML = `<li>${esc(err.message)}</li>`; }
 }
-const KIND_LABEL = { debts: "Debts", cash_snapshot: "Cash snapshot", payments: "Payments", ing_installments: "ING installments", ing_projection: "ING projection", income: "Income", targets: "Targets", projects: "Projects" };
+const KIND_LABEL = { debts: "Debts", cash_snapshot: "Cash snapshot", payments: "Payments", ing_installments: "Installments", ing_projection: "ING projection", income: "Income", targets: "Targets", projects: "Projects" };
 function renderFiles() {
   $("#imports").innerHTML = S.imports.length ? `<tr><th>Data</th><th>File</th><th class="num">Rows</th><th>When</th></tr>` +
     S.imports.map((i) => `<tr><td>${KIND_LABEL[i.kind] || i.kind}</td><td class="muted small">${esc(i.file_name)}</td><td class="num">${i.rows}</td><td class="muted small">${new Date(i.at).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}</td></tr>`).join("")
